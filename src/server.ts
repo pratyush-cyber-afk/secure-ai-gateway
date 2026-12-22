@@ -3,6 +3,7 @@ import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { generateText } from "ai";
 import { anthropic } from "@ai-sdk/anthropic";
+import { createMaskState, maskText, unmaskText } from "./pii";
 
 if (!process.env.ANTHROPIC_API_KEY) {
   console.error("Missing ANTHROPIC_API_KEY");
@@ -51,8 +52,14 @@ app.post("/chat", async (req, res) => {
   const { messages } = parsed.data;
   const charsIn = messages.reduce((n, m) => n + m.content.length, 0);
 
+  // Mask PII in EVERY message (assistant turns come from the client too).
+  // state holds real values: lives only for this request, never logged.
+  const state = createMaskState();
+  const masked = messages.map((m) => ({ ...m, content: maskText(m.content, state) }));
+
   try {
-    const result = await generateText({ model: anthropic(MODEL), messages });
+    const result = await generateText({ model: anthropic(MODEL), messages: masked });
+    const text = unmaskText(result.text, state); // restore EMAIL/PHONE only
     log({
       id,
       status: 200,
@@ -62,14 +69,16 @@ app.post("/chat", async (req, res) => {
       charsOut: result.text.length,
       tokensIn: result.usage.inputTokens,
       tokensOut: result.usage.outputTokens,
+      pii: state.found, // counts by type, never values
     });
-    res.json({ id, text: result.text });
+    res.json({ id, text });
   } catch (err) {
     log({
       id,
       status: 502,
       ms: Date.now() - start,
       error: err instanceof Error ? err.name : "unknown",
+      pii: state.found,
     });
     res.status(502).json({ error: "Upstream LLM error", id });
   }

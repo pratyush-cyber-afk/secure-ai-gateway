@@ -60,12 +60,14 @@ const DETECTORS: Detector[] = [
 // The map holds real PII: keep it in memory for one request, never log it.
 export type MaskState = {
   tags: Map<string, string>; // "EMAIL:rahul@gmail.com" -> "[EMAIL_1]"
+  originals: Map<string, { type: PiiType; value: string }>; // "[EMAIL_1]" -> real value
   next: Record<PiiType, number>; // next number per type
   found: Record<PiiType, number>; // occurrences masked (safe to log)
 };
 
 export const createMaskState = (): MaskState => ({
   tags: new Map(),
+  originals: new Map(),
   next: { API_KEY: 1, EMAIL: 1, CARD: 1, PHONE: 1 },
   found: { API_KEY: 0, EMAIL: 0, CARD: 0, PHONE: 0 },
 });
@@ -89,6 +91,7 @@ export const maskText = (text: string, state: MaskState): string => {
       if (!tag) {
         tag = `[${type}_${state.next[type]++}]`;
         state.tags.set(key, tag);
+        state.originals.set(tag, { type, value: match });
       }
       state.found[type]++;
       return tag;
@@ -96,3 +99,15 @@ export const maskText = (text: string, state: MaskState): string => {
   }
   return out;
 };
+
+// Only these types are swapped back in the reply (allowlist = fail closed).
+// Secrets (API_KEY, CARD) and any type added later stay masked.
+const RESTORABLE = new Set<PiiType>(["EMAIL", "PHONE"]);
+
+export const unmaskText = (text: string, state: MaskState): string =>
+  text.replace(/\[[A-Z_]+_\d+\]/g, (tag) => {
+    const original = state.originals.get(tag);
+    // Unknown tag (Claude made it up) or secret type: leave as-is
+    if (!original || !RESTORABLE.has(original.type)) return tag;
+    return original.value;
+  });
