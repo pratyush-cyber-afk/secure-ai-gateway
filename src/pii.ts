@@ -95,18 +95,24 @@ export const maskText = (text: string, state: MaskState): string => {
 
 export type Span = { type: PiiType; start: number; end: number };
 
-// Replace from the end so earlier positions stay valid
 export const maskSpans = (text: string, spans: Span[], state: MaskState): string => {
-  let out = text;
-  const sorted = [...spans].sort((a, b) => b.start - a.start);
-  let limit = text.length;
-  for (const { type, start, end } of sorted) {
-    if (end > limit || start < 0 || end <= start) continue;
-    const value = text.slice(start, end);
-    if (value.includes("[") || value.includes("]")) continue;
-    out = out.slice(0, start) + tagFor(type, value, state) + out.slice(end);
-    limit = start;
+  const valid = spans
+    .filter((s) => s.start >= 0 && s.end <= text.length && s.end > s.start)
+    .filter((s) => !/[[\]]/.test(text.slice(s.start, s.end)))
+    .sort((a, b) => a.start - b.start || b.end - a.end);
+
+  // Merge overlaps: masking a bit too much is safer than leaking part of a name
+  const merged: Span[] = [];
+  for (const s of valid) {
+    const last = merged.at(-1);
+    if (last && s.start < last.end) last.end = Math.max(last.end, s.end);
+    else merged.push({ ...s });
   }
+
+  // Tag in reading order, replace from the end so positions stay valid
+  const tagged = merged.map((s) => ({ ...s, tag: tagFor(s.type, text.slice(s.start, s.end), state) }));
+  let out = text;
+  for (const { start, end, tag } of tagged.reverse()) out = out.slice(0, start) + tag + out.slice(end);
   return out;
 };
 
