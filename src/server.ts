@@ -5,16 +5,25 @@ import { generateText } from "ai";
 import { anthropic } from "@ai-sdk/anthropic";
 import { createMaskState, maskSpans, maskText, unmaskText } from "./pii";
 import { analyze } from "./presidio";
+import { checkBearer } from "./auth";
 
 if (!process.env.ANTHROPIC_API_KEY) {
   console.error("Missing ANTHROPIC_API_KEY");
   process.exit(1);
 }
 
+const GATEWAY_TOKEN = process.env.GATEWAY_TOKEN ?? "";
+if (GATEWAY_TOKEN.length < 32) {
+  console.error("GATEWAY_TOKEN missing or too short (min 32 chars)");
+  process.exit(1);
+}
+
 const PORT = Number(process.env.PORT ?? 4000);
 const MODEL = "claude-haiku-5-5";
-// Fail closed unless explicitly set to "open"
 const PII_FAIL_MODE = process.env.PII_FAIL_MODE === "open" ? "open" : "closed";
+
+const SYSTEM = `Some values in this conversation are replaced with placeholders like [PERSON_1] or [EMAIL_1] for privacy.
+Treat each placeholder as the real value and use it naturally. Do not comment on the placeholders.`;
 
 const ChatBody = z.object({
   messages: z
@@ -46,6 +55,12 @@ app.post("/chat", async (req, res) => {
   const id = randomUUID();
   const start = Date.now();
 
+  // Auth first: unauthenticated callers get nothing else, not even validation
+  if (!checkBearer(req.get("authorization"), GATEWAY_TOKEN)) {
+    log({ id, status: 401, ms: Date.now() - start });
+    return res.status(401).json({ error: "Unauthorized", id });
+  }
+
   const parsed = ChatBody.safeParse(req.body);
   if (!parsed.success) {
     log({ id, status: 400, ms: Date.now() - start });
@@ -63,17 +78,30 @@ app.post("/chat", async (req, res) => {
   let masked = messages.map((m, i) => ({ ...m, content: regexMasked[i] }));
   try {
     const spans = await Promise.all(regexMasked.map((text) => analyze(text)));
-    masked = messages.map((m, i) => ({ ...m, content: maskSpans(regexMasked[i], spans[i], state) }));
+    masked = messages.map((m, i) => ({
+      ...m,
+      content: maskSpans(regexMasked[i], spans[i], state),
+    }));
   } catch {
     presidio = "down";
     if (PII_FAIL_MODE === "closed") {
-      log({ id, status: 503, ms: Date.now() - start, presidio, pii: state.found });
+      log({
+        id,
+        status: 503,
+        ms: Date.now() - start,
+        presidio,
+        pii: state.found,
+      });
       return res.status(503).json({ error: "PII service unavailable", id });
     }
   }
 
   try {
-    const result = await generateText({ model: anthropic(MODEL), messages: masked });
+    const result = await generateText({
+      model: anthropic(MODEL),
+      system: SYSTEM,
+      messages: masked,
+    });
     const text = unmaskText(result.text, state);
     log({
       id,
