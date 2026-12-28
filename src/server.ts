@@ -6,6 +6,7 @@ import { anthropic } from "@ai-sdk/anthropic";
 import { createMaskState, maskSpans, maskText, unmaskText } from "./pii";
 import { analyze } from "./presidio";
 import { checkBearer } from "./auth";
+import { checkInjection } from "./injection";
 
 if (!process.env.ANTHROPIC_API_KEY) {
   console.error("Missing ANTHROPIC_API_KEY");
@@ -69,6 +70,15 @@ app.post("/chat", async (req, res) => {
 
   const { messages } = parsed.data;
   const charsIn = messages.reduce((n, m) => n + m.content.length, 0);
+
+  // Cheap first layer; don't tell the caller which rule fired
+  for (const m of messages) {
+    const rule = checkInjection(m.content);
+    if (rule) {
+      log({ id, status: 400, ms: Date.now() - start, injection: rule });
+      return res.status(400).json({ error: "Request blocked by input policy", id });
+    }
+  }
 
   // Mask every message: assistant turns come from the client too
   const state = createMaskState();
