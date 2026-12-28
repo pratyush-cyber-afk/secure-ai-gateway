@@ -7,6 +7,7 @@ import { createMaskState, maskSpans, maskText, unmaskText } from "./pii";
 import { analyze } from "./presidio";
 import { checkBearer } from "./auth";
 import { checkInjection } from "./injection";
+import { classify } from "./classifier";
 
 if (!process.env.ANTHROPIC_API_KEY) {
   console.error("Missing ANTHROPIC_API_KEY");
@@ -22,6 +23,10 @@ if (GATEWAY_TOKEN.length < 32) {
 const PORT = Number(process.env.PORT ?? 4000);
 const MODEL = "claude-haiku-5-5";
 const PII_FAIL_MODE = process.env.PII_FAIL_MODE === "open" ? "open" : "closed";
+const INJECTION_CLASSIFIER =
+  process.env.INJECTION_CLASSIFIER === "off" || process.env.INJECTION_CLASSIFIER === "monitor"
+    ? process.env.INJECTION_CLASSIFIER
+    : "block";
 
 const SYSTEM = `Some values in this conversation are replaced with placeholders like [PERSON_1] or [EMAIL_1] for privacy.
 Treat each placeholder as the real value and use it naturally. Do not comment on the placeholders.`;
@@ -106,6 +111,26 @@ app.post("/chat", async (req, res) => {
     }
   }
 
+  // Runs on MASKED text: the classifier is a third-party call too
+  let classifier: "off" | "safe" | "injection" | "error" = "off";
+  let classifierTokens = 0;
+  if (INJECTION_CLASSIFIER !== "off") {
+    try {
+      const check = await classify(masked);
+      classifier = check.verdict;
+      classifierTokens = check.tokens;
+    } catch {
+      classifier = "error";
+    }
+    if (INJECTION_CLASSIFIER === "block" && classifier !== "safe") {
+      const status = classifier === "error" ? 503 : 400;
+      log({ id, status, ms: Date.now() - start, classifier, classifierTokens, pii: state.found, presidio });
+      return res
+        .status(status)
+        .json({ error: status === 503 ? "Safety check unavailable" : "Request blocked by input policy", id });
+    }
+  }
+
   try {
     const result = await generateText({
       model: anthropic(MODEL),
@@ -124,6 +149,8 @@ app.post("/chat", async (req, res) => {
       tokensOut: result.usage.outputTokens,
       pii: state.found,
       presidio,
+      classifier,
+      classifierTokens,
     });
     res.json({ id, text });
   } catch (err) {
@@ -134,6 +161,7 @@ app.post("/chat", async (req, res) => {
       error: err instanceof Error ? err.name : "unknown",
       pii: state.found,
       presidio,
+      classifier,
     });
     res.status(502).json({ error: "Upstream LLM error", id });
   }
