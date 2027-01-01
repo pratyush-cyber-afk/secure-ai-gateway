@@ -11,11 +11,13 @@ const RULES: { id: string; pattern: RegExp }[] = [
   },
   {
     id: "role_override",
-    pattern: /\byou are now\b|\bact as (an? )?(unrestricted|jailbroken|unfiltered)\b|\bdeveloper mode\b|\bjailbreak\b/,
+    pattern:
+      /\bact as (an? )?(unrestricted|jailbroken|unfiltered)\b|\bdeveloper mode\b|\bjailbreak\b/,
   },
   {
     id: "fake_role_tag",
-    pattern: /<\/?(system|assistant|user)>|\[\/?(system|inst)\]|<\|im_(start|end)\|>|^\s*(system|assistant)\s*:/m,
+    pattern:
+      /<\/?(system|assistant|user)>|\[\/?(system|inst)\]|<\|im_(start|end)\|>|^\s*(system|assistant)\s*:/m,
   },
 ];
 
